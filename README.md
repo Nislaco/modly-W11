@@ -45,6 +45,8 @@ npm install
 
 ### 2. Set up Python backend
 
+Optional: the app uses its own venv and only falls back to this one.
+
 ```bash
 cd api
 python -m venv .venv
@@ -53,13 +55,25 @@ source .venv/bin/activate  # Linux / macOS
 pip install -r requirements.txt
 ```
 
-### 3. Run in development
+### 3. Download the bundled Python runtime
+
+Windows needs it before `npm run dev`: first-run setup fails with
+`Bundled Python runtime not found` without it. `launch.bat` and `launch.sh`
+download it for you.
+
+```bash
+npm run prepare-resources
+```
+
+It works in cmd, PowerShell, and Git Bash.
+
+### 4. Run in development
 
 ```bash
 npm run dev
 ```
 
-### 4. Test
+### 5. Test
 
 ```bash
 npm test

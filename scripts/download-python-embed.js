@@ -3,6 +3,7 @@ const https = require('https')
 const fs = require('fs')
 const path = require('path')
 const { execSync } = require('child_process')
+const tar = require('tar')
 
 const RESOURCES_DIR = path.join(__dirname, '..', 'resources')
 const EMBED_DIR = path.join(RESOURCES_DIR, 'python-embed')
@@ -62,11 +63,13 @@ function download(url, dest) {
   })
 }
 
-function extractTar(tarPath, destDir) {
+async function extractTar(tarPath, destDir) {
   console.log(`Extracting ${tarPath} → ${destDir}`)
   fs.mkdirSync(destDir, { recursive: true })
-  // --strip-components=1 removes the top-level "python/" directory from the archive
-  execSync(`tar -xzf "${tarPath}" --strip-components=1 -C "${destDir}"`, { stdio: 'inherit' })
+  // Use the tar package, not the system tar: a shell would pass the Windows path
+  // to GNU tar from Git Bash, which reads "G:\..." as a host. strip: 1 drops
+  // the archive's top-level "python/" directory.
+  await tar.x({ file: tarPath, cwd: destDir, strip: 1 })
   if (process.platform === 'darwin') {
     try { execSync(`xattr -cr "${destDir}"`) } catch {}
   }
@@ -89,7 +92,7 @@ async function main() {
   const tarUrl = getPbsUrl()
   const tarTmp = path.join(RESOURCES_DIR, 'python-embed.tar.gz')
   await download(tarUrl, tarTmp)
-  extractTar(tarTmp, EMBED_DIR)
+  await extractTar(tarTmp, EMBED_DIR)
   fs.unlinkSync(tarTmp)
   console.log('Done. Python standalone extracted.')
 }

@@ -10,6 +10,7 @@
     "dev": "node scripts/build-builtins.mjs && electron-vite dev",
     "build": "node scripts/build-builtins.mjs && electron-vite build",
     "preview": "electron-vite preview",
+    "postinstall": "node scripts/install-electron.mjs",
     "prepare": "node scripts/setup-hooks.mjs",
     "prepare-resources": "node scripts/download-python-embed.js",
     "test": "npm run test:py && npm run test:node",
