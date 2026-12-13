@@ -11,6 +11,10 @@
  * against the command shapes the official extensions actually use.
  */
 
+import { mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { join } from 'path'
+import { tmpdir } from 'os'
+
 export const SETUP_LAUNCHER_SOURCE = `
 import json
 import os
@@ -256,3 +260,21 @@ subprocess.Popen = _PatchedPopen
 sys.argv = [setup_py] + setup_args
 runpy.run_path(setup_py, run_name="__main__")
 `
+
+/**
+ * Write the launcher to its own file, returning the path and a cleanup.
+ *
+ * It must not travel through `python -c`: the source is over 9 KB, a Windows
+ * command line stops at 32,767 characters, and some Python builds (MSYS2) cut
+ * the argument at 8190. That truncated the script mid-block, and every run
+ * stopped with "IndentationError: expected an indented block" in the ROCm code.
+ */
+export function writeSetupLauncher(): { file: string; cleanup: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), 'modly-setup-launcher-'))
+  const file = join(dir, 'launcher.py')
+  writeFileSync(file, SETUP_LAUNCHER_SOURCE, 'utf8')
+  return {
+    file,
+    cleanup: () => { try { rmSync(dir, { recursive: true, force: true }) } catch { /* best effort */ } },
+  }
+}

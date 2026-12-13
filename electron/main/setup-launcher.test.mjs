@@ -29,12 +29,29 @@ function loadModule() {
   return require(outfile)
 }
 
-const { SETUP_LAUNCHER_SOURCE } = loadModule()
+const { writeSetupLauncher } = loadModule()
+
+/**
+ * Run the launcher against a stand-in setup.py, from a file like the app does.
+ * `python -c` does not work here: a 9 KB argument is cut at 8190 bytes by some
+ * Python builds, which truncated the script and broke every ROCm case.
+ */
+function runLauncher(python, launcherArgs, options) {
+  const launcher = writeSetupLauncher()
+  try {
+    return spawnSync(python.cmd, [...python.prefix, launcher.file, ...launcherArgs], options)
+  } finally {
+    launcher.cleanup()
+  }
+}
 
 function findPython() {
-  for (const candidate of ['python3', 'python']) {
-    const probe = spawnSync(candidate, ['--version'], { stdio: 'ignore' })
-    if (probe.status === 0) return candidate
+  // `py -3` first: on Windows it is the native CPython. The MSYS python3 that
+  // Git Bash puts on PATH refuses a Windows path as its script argument, and
+  // rewrites it against the current folder.
+  for (const [cmd, prefix] of [['py', ['-3']], ['python3', []], ['python', []]]) {
+    const probe = spawnSync(cmd, [...prefix, '--version'], { stdio: 'ignore' })
+    if (probe.status === 0) return { cmd, prefix }
   }
   return null
 }
@@ -78,7 +95,7 @@ function runThroughLauncher(pipArgs, env = {}, invoke = 'run') {
     invocations[invoke],
   ].join('\n'), 'utf8')
 
-  const result = spawnSync(PYTHON, ['-c', SETUP_LAUNCHER_SOURCE, setupPy, '{}'], {
+  const result = runLauncher(PYTHON, [setupPy, '{}'], {
     encoding: 'utf8',
     env: { ...process.env, ...env },
   })
@@ -259,7 +276,7 @@ test('ROCm shim matches "python -u -m pip install" too', { skip: !PYTHON }, () =
     '                "--index-url", "https://download.pytorch.org/whl/cu124"], check=True)',
   ].join('\n'), 'utf8')
 
-  const result = spawnSync(PYTHON, ['-c', SETUP_LAUNCHER_SOURCE, setupPy, '{}'], {
+  const result = runLauncher(PYTHON, [setupPy, '{}'], {
     encoding: 'utf8',
     env: { ...process.env, ...ROCM_ENV, MODLY_TEST_CAPTURE: capture, PYTHONPATH: dir },
   })

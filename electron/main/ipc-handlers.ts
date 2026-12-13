@@ -68,7 +68,7 @@ import {
 import { resolveWorkflowFile } from './workflow-path'
 import { detectGpuInfo, describeGpuInfo, torchFlavorFor, type GpuInfo } from './gpu-detect'
 import { sampleGpuMemory } from './gpu-memory'
-import { SETUP_LAUNCHER_SOURCE } from './setup-launcher'
+import { writeSetupLauncher } from './setup-launcher'
 import {
   assertCompatibleExtensionUpdateType,
   expectedModelIds,
@@ -144,10 +144,11 @@ function runExtensionSetup(
       platform: process.platform,
       arch: process.arch,
     })
-    const launcher = SETUP_LAUNCHER_SOURCE
+    // Run the launcher from a file: it is too long for `python -c` on Windows.
     // The rewrite decision itself is made in gpu-detect.ts (and unit-tested
-    // there); the launcher above only applies what these carry.
-    const proc = spawn(pythonExe, ['-c', launcher, setupPy, args], {
+    // there); the launcher only applies what these carry.
+    const launcher = writeSetupLauncher()
+    const proc = spawn(pythonExe, [launcher.file, setupPy, args], {
       stdio: ['ignore', 'pipe', 'pipe'],
       env:   {
         ...extensionChildEnv(process.env),
@@ -169,10 +170,14 @@ function runExtensionSetup(
     })
 
     proc.on('close', (code) => {
+      launcher.cleanup()
       if (code === 0) resolve()
       else reject(new Error(`setup.py exited with code ${code}\n${stderr.slice(-2000)}`))
     })
-    proc.on('error', reject)
+    proc.on('error', (err) => {
+      launcher.cleanup()
+      reject(err)
+    })
   })
 }
 
