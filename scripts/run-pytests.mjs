@@ -1,36 +1,84 @@
 // Portable Python test runner.
-// `python3` is the macOS/Linux name but does not exist on Windows (where the
-// interpreter is `python` or the `py` launcher). Try each candidate until one
-// actually runs, then forward unittest's exit code.
+// Prefers the interpreter the app runs its API with (the app venv), then the
+// api/.venv from README step 2, then any python3/python on PATH. Same order as
+// electron/main/python-bridge.ts and tools/modly-cli/agent.py.
+// Forwards unittest's exit code.
 import { spawnSync } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
+import { homedir } from 'node:os'
 
 const apiDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'api')
+const isWindows = process.platform === 'win32'
+
+/** Electron's userData folder for Modly, where settings.json and the venv live. */
+function userDataDir() {
+  if (isWindows) {
+    return join(process.env.APPDATA || join(homedir(), 'AppData', 'Roaming'), 'Modly')
+  }
+  if (process.platform === 'darwin') {
+    return join(homedir(), 'Library', 'Application Support', 'Modly')
+  }
+  return join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'Modly')
+}
+
+/** dependenciesDir from settings.json, else <userData>/dependencies (the app default). */
+function dependenciesDir() {
+  const userData = userDataDir()
+  try {
+    const settings = JSON.parse(readFileSync(join(userData, 'settings.json'), 'utf-8'))
+    if (typeof settings.dependenciesDir === 'string' && settings.dependenciesDir) {
+      return settings.dependenciesDir
+    }
+  } catch { /* no settings file yet: use the default */ }
+  return join(userData, 'dependencies')
+}
+
+function venvPython(venvDir) {
+  return isWindows ? join(venvDir, 'Scripts', 'python.exe') : join(venvDir, 'bin', 'python')
+}
 
 const candidates = [
-  ['python3', []],
-  ['python', []],
-  ['py', ['-3']],
+  { label: 'app venv', cmd: venvPython(join(dependenciesDir(), 'venv')), prefix: [], venv: true },
+  { label: 'api/.venv', cmd: venvPython(join(apiDir, '.venv')), prefix: [], venv: true },
+  { label: 'python3', cmd: 'python3', prefix: [], venv: false },
+  { label: 'python', cmd: 'python', prefix: [], venv: false },
+  { label: 'py -3', cmd: 'py', prefix: ['-3'], venv: false },
 ]
 
-function works(cmd, prefix) {
+function works({ cmd, prefix }, extra = []) {
   try {
-    const r = spawnSync(cmd, [...prefix, '--version'], { stdio: 'ignore' })
+    const r = spawnSync(cmd, [...prefix, ...extra], { stdio: 'ignore' })
     return r.status === 0
   } catch {
     return false
   }
 }
 
-const found = candidates.find(([cmd, prefix]) => works(cmd, prefix))
+// A venv counts only if its Python can import the API packages, so a half-built
+// venv falls through to the next candidate instead of failing every test.
+function usable(candidate) {
+  if (candidate.venv) {
+    if (!existsSync(candidate.cmd)) return false
+    if (!works(candidate, ['--version'])) return false
+    return works(candidate, ['-c', 'import fastapi, httpx, numpy'])
+  }
+  return works(candidate, ['--version'])
+}
+
+const found = candidates.find(usable)
 if (!found) {
-  console.error('[run-pytests] No Python interpreter found (tried python3, python, py -3).')
+  console.error(
+    '[run-pytests] No usable Python found. Tried the app venv, api/.venv, python3, python and py -3.\n' +
+    '[run-pytests] Run "npm run dev" once, or set up api/.venv as in the README.'
+  )
   process.exit(1)
 }
 
-const [cmd, prefix] = found
-const result = spawnSync(cmd, [...prefix, '-m', 'unittest', 'discover', '-s', 'tests'], {
+console.log(`[run-pytests] Using ${found.label}: ${found.cmd}`)
+
+const result = spawnSync(found.cmd, [...found.prefix, '-m', 'unittest', 'discover', '-s', 'tests'], {
   cwd: apiDir,
   stdio: 'inherit',
 })
