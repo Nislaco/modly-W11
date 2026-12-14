@@ -50,11 +50,11 @@ const extension = (id, name) => ({ id, name, type: 'process', input: 'mesh', out
 
 // The While frame spans (0,0)-(600,400). Its body is body-a and body-b; `gap`
 // runs between them in execution order but sits outside the frame.
-const whileWorkflow = () => ({
+const whileWorkflow = (iterations = 2) => ({
   id: 'wf-loop', name: 'While Replay', description: '', createdAt: '', updatedAt: '',
   nodes: [
     node('load', 'meshNode', { x: -400, y: 0, data: { params: { source: 'file', filePath: '/workspace/in/a.glb' } } }),
-    node('while-1', 'whileNode', { x: 0, y: 0, width: 600, height: 400, data: { iterations: 2 } }),
+    node('while-1', 'whileNode', { x: 0, y: 0, width: 600, height: 400, data: { iterations } }),
     node('body-a', 'extensionNode', { x: 20, y: 40, data: { extensionId: 'pack/a' } }),
     node('gap', 'extensionNode', { x: 20, y: 600, data: { extensionId: 'pack/gap' } }),
     node('body-b', 'extensionNode', { x: 300, y: 200, data: { extensionId: 'pack/b' } }),
@@ -170,6 +170,39 @@ test('Retry on a finished While loop replays the body once more and skips the no
   const record = useWorkflowRunStore.getState().liveRecord
   assert.equal(record.status, 'done')
   assert.deepEqual(record.steps.map((step) => step.name), ['A', 'Gap', 'B', 'A', 'B', 'A', 'B'])
+  assert.ok(record.steps.every((step) => step.status === 'done'))
+})
+
+test('a manual While runs the body once, Retry replays it and Continue ends the loop', async () => {
+  const calls = []
+  installAppStubs(calls)
+
+  // `loop 0` is manual mode: the loop never advances on its own.
+  const running = useWorkflowRunStore.getState().run(whileWorkflow(0), extensions)
+  await untilPaused()
+
+  assert.deepEqual(calls, ['a', 'gap', 'b'])
+  assert.equal(useWorkflowRunStore.getState().activeNodeId, 'while-1')
+  assert.match(useWorkflowRunStore.getState().runState.blockStep, /Loop finished/)
+  assert.deepEqual(useWorkflowRunStore.getState().whileProgress['while-1'], { current: 1, total: null })
+
+  // Retry replays the body only, and the loop counts that pass without an end total.
+  useWorkflowRunStore.getState().retryWhile()
+  await untilPaused(() => calls.length === 5)
+
+  assert.deepEqual(calls, ['a', 'gap', 'b', 'a', 'b'])
+  assert.equal(useWorkflowRunStore.getState().activeNodeId, 'while-1')
+  assert.deepEqual(useWorkflowRunStore.getState().whileProgress['while-1'], { current: 2, total: null })
+
+  // Continue ends the manual loop without another replay.
+  useWorkflowRunStore.getState().continueWhile()
+  await running
+
+  assert.deepEqual(calls, ['a', 'gap', 'b', 'a', 'b'])
+  assert.equal(useWorkflowRunStore.getState().runState.status, 'done')
+  const record = useWorkflowRunStore.getState().liveRecord
+  assert.equal(record.status, 'done')
+  assert.deepEqual(record.steps.map((step) => step.name), ['A', 'Gap', 'B', 'A', 'B'])
   assert.ok(record.steps.every((step) => step.status === 'done'))
 })
 
