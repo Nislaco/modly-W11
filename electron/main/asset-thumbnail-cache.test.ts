@@ -13,8 +13,8 @@ import {
   saveThumbnail,
   thumbnailPathKey,
   thumbnailVersion,
-} from './asset-thumbnail-cache.ts'
-import { listWorkspaceAssetLibrary } from './artifact-registry-service.ts'
+} from './asset-thumbnail-cache'
+import { listWorkspaceAssetLibrary } from './artifact-registry-service'
 
 const WEBP = new Uint8Array([...Buffer.from('RIFF'), 4, 0, 0, 0, ...Buffer.from('WEBPVP8 ')])
 
