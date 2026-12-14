@@ -60,18 +60,45 @@ const whileWorkflow = () => ({
   ],
   edges: [edge('load', 'body-a'), edge('body-a', 'gap'), edge('gap', 'body-b')],
 })
-const extensions = [extension('pack/a', 'A'), extension('pack/gap', 'Gap'), extension('pack/b', 'B')]
+const extensions = [
+  extension('pack/a', 'A'), extension('pack/gap', 'Gap'), extension('pack/b', 'B'), extension('pack/c', 'C'),
+]
 
-const untilPaused = async () => {
-  for (let i = 0; i < 200; i++) {
-    if (useWorkflowRunStore.getState().runState.status === 'paused') return
+// Same frame and the same non-body `gap` between the body nodes, but the body
+// ends in a Wait: `body-a -> gap -> body-b -> wait-1 -> body-c`. Only body-a and
+// body-b are inside the frame; body-c is the Wait's branch, which the runner hands
+// to the user instead of looping.
+const whileWaitWorkflow = () => ({
+  id: 'wf-loop-wait', name: 'While Wait', description: '', createdAt: '', updatedAt: '',
+  nodes: [
+    node('load', 'meshNode', { x: -400, y: 0, data: { params: { source: 'file', filePath: '/workspace/in/a.glb' } } }),
+    node('while-1', 'whileNode', { x: 0, y: 0, width: 600, height: 400, data: { iterations: 2 } }),
+    node('wait-1', 'waitNode', { x: 700, y: 0 }),
+    node('body-a', 'extensionNode', { x: 20, y: 40, data: { extensionId: 'pack/a' } }),
+    node('gap', 'extensionNode', { x: 20, y: 600, data: { extensionId: 'pack/gap' } }),
+    node('body-b', 'extensionNode', { x: 300, y: 200, data: { extensionId: 'pack/b' } }),
+    node('body-c', 'extensionNode', { x: 700, y: 300, data: { extensionId: 'pack/c' } }),
+  ],
+  edges: [
+    edge('load', 'body-a'), edge('body-a', 'gap'), edge('gap', 'body-b'),
+    edge('body-b', 'wait-1'), edge('wait-1', 'body-c'),
+  ],
+})
+
+/**
+ * Wait for the run to park on a loop. `ready` guards a second pause: resuming is
+ * asynchronous, so the status can still read 'paused' from the previous wait.
+ */
+const untilPaused = async (ready = () => true) => {
+  for (let i = 0; i < 300; i++) {
+    if (useWorkflowRunStore.getState().runState.status === 'paused' && ready()) return
     await new Promise((r) => setTimeout(r, 10))
   }
   assert.fail(`run never paused (status: ${useWorkflowRunStore.getState().runState.status})`)
 }
 
-test('a While replay re-runs its body nodes and skips a non-body node that sorts between them', async () => {
-  const calls = []
+/** Stub the app services; every extension execution is appended to `calls`. */
+const installAppStubs = (calls) => {
   globalThis.window = {
     electron: {
       settings: { get: async () => ({ workspaceDir: '/workspace' }) },
@@ -88,6 +115,11 @@ test('a While replay re-runs its body nodes and skips a non-body node that sorts
       },
     },
   }
+}
+
+test('a While replay re-runs its body nodes and skips a non-body node that sorts between them', async () => {
+  const calls = []
+  installAppStubs(calls)
 
   const running = useWorkflowRunStore.getState().run(whileWorkflow(), extensions)
   await untilPaused()
@@ -106,5 +138,62 @@ test('a While replay re-runs its body nodes and skips a non-body node that sorts
   const record = useWorkflowRunStore.getState().liveRecord
   assert.equal(record.status, 'done')
   assert.deepEqual(record.steps.map((step) => step.name), ['A', 'Gap', 'B', 'A', 'B'])
+  assert.ok(record.steps.every((step) => step.status === 'done'))
+})
+
+test('Retry on a finished While loop replays the body once more and skips the non-body node', async () => {
+  const calls = []
+  installAppStubs(calls)
+
+  const running = useWorkflowRunStore.getState().run(whileWorkflow(), extensions)
+  await untilPaused()
+  assert.deepEqual(calls, ['a', 'gap', 'b', 'a', 'b'])
+
+  // Retry re-enters the loop at its first body node instead of ending the run.
+  useWorkflowRunStore.getState().retryWhile()
+  await untilPaused(() => calls.length === 7)
+
+  assert.deepEqual(calls, ['a', 'gap', 'b', 'a', 'b', 'a', 'b'], 'Retry must replay the body only')
+  assert.equal(useWorkflowRunStore.getState().activeNodeId, 'while-1')
+  assert.match(useWorkflowRunStore.getState().runState.blockStep, /Loop finished/)
+
+  useWorkflowRunStore.getState().continueWhile()
+  await running
+
+  assert.equal(useWorkflowRunStore.getState().runState.status, 'done')
+  const record = useWorkflowRunStore.getState().liveRecord
+  assert.equal(record.status, 'done')
+  assert.deepEqual(record.steps.map((step) => step.name), ['A', 'Gap', 'B', 'A', 'B', 'A', 'B'])
+  assert.ok(record.steps.every((step) => step.status === 'done'))
+})
+
+test('a Wait inside a While body stops the run at the Wait and the replay still skips the non-body node', async () => {
+  const calls = []
+  installAppStubs(calls)
+
+  const running = useWorkflowRunStore.getState().run(whileWaitWorkflow(), extensions)
+  await untilPaused()
+
+  // The loop replays before the handoff: body-a and body-b twice, `gap` once.
+  assert.deepEqual(calls, ['a', 'gap', 'b', 'a', 'b'])
+  assert.match(useWorkflowRunStore.getState().runState.blockStep, /Loop finished/)
+
+  // Continue ends the loop and hands the run to the Wait inside the frame.
+  useWorkflowRunStore.getState().continueWhile()
+  await running
+
+  assert.deepEqual(calls, ['a', 'gap', 'b', 'a', 'b'], 'Continue past the loop must not replay the body')
+  assert.equal(useWorkflowRunStore.getState().runState.status, 'paused')
+  assert.match(useWorkflowRunStore.getState().runState.blockStep, /Pick a branch/)
+  assert.equal(useWorkflowRunStore.getState().waitStates['wait-1'], 'pending')
+
+  // The Wait's branch runs once, when the user continues it.
+  await useWorkflowRunStore.getState().continueRun('wait-1')
+
+  assert.deepEqual(calls, ['a', 'gap', 'b', 'a', 'b', 'c'])
+  assert.equal(useWorkflowRunStore.getState().runState.status, 'done')
+  const record = useWorkflowRunStore.getState().liveRecord
+  assert.equal(record.status, 'done')
+  assert.deepEqual(record.steps.map((step) => step.name), ['A', 'Gap', 'B', 'A', 'B', 'C'])
   assert.ok(record.steps.every((step) => step.status === 'done'))
 })
