@@ -1,0 +1,110 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { build } from 'esbuild'
+import { createRequire } from 'node:module'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+
+// The loop replay is decided inside run(), so the test drives a real run of a
+// While workflow against stubbed app services and counts what executes.
+// Bundling follows workflowSceneRun.test.mjs: the store pulls in zustand and the
+// shared stores, which the stubs below replace.
+
+const dir = mkdtempSync(join(tmpdir(), 'modly-loop-replay-'))
+const stub = (name, source) => { const path = join(dir, name); writeFileSync(path, source); return path }
+const appStoreStub = stub('app.ts', `
+export const appState: any = { apiUrl: 'http://modly.test', currentJob: null,
+ setCurrentJob(value: any) { this.currentJob = value },
+ updateCurrentJob(value: any) { this.currentJob = { ...(this.currentJob ?? {}), ...value } } }
+export const useAppStore: any = (selector: any) => selector(appState)
+useAppStore.getState = () => appState
+`)
+const axiosStub = stub('axios.ts', `
+const axios: any = { create: () => ({}), put: async () => ({ data: {} }) }
+export default axios; export type AxiosInstance = any
+`)
+const extStub = stub('ext.ts', `export const getWorkflowExtension = (id: string, all: any[]) => all.find((value) => value.id === id); export type WorkflowExtension = any`)
+const notifyStub = stub('notify.ts', `export const showCompletionNotification = async () => {}; export const showRunErrorNotification = async () => {}`)
+const aliases = new Map([
+  ['axios', axiosStub], ['@shared/stores/appStore', appStoreStub],
+  ['./mockExtensions', extStub], ['@shared/utils/notification', notifyStub],
+])
+const outfile = join(dir, 'store.cjs')
+writeFileSync(outfile, (await build({
+  entryPoints: [resolve('src/areas/workflows/workflowRunStore.ts')], bundle: true,
+  platform: 'node', format: 'cjs', write: false,
+  plugins: [{ name: 'aliases', setup(build) { build.onResolve({ filter: /.*/ }, (args) => aliases.has(args.path) ? { path: aliases.get(args.path) } : null) } }],
+})).outputFiles[0].text)
+const { useWorkflowRunStore } = createRequire(import.meta.url)(outfile)
+
+// ─── Fixtures ────────────────────────────────────────────────────────────────
+
+const node = (id, type, { x = 0, y = 0, width = 200, height = 100, data = {} } = {}) => ({
+  id, type, position: { x, y }, measured: { width, height }, width, height,
+  data: { enabled: true, params: {}, ...data },
+})
+const edge = (source, target) => ({ id: `${source}->${target}`, source, target })
+const extension = (id, name) => ({ id, name, type: 'process', input: 'mesh', output: 'mesh', params: [] })
+
+// The While frame spans (0,0)-(600,400). Its body is body-a and body-b; `gap`
+// runs between them in execution order but sits outside the frame.
+const whileWorkflow = () => ({
+  id: 'wf-loop', name: 'While Replay', description: '', createdAt: '', updatedAt: '',
+  nodes: [
+    node('load', 'meshNode', { x: -400, y: 0, data: { params: { source: 'file', filePath: '/workspace/in/a.glb' } } }),
+    node('while-1', 'whileNode', { x: 0, y: 0, width: 600, height: 400, data: { iterations: 2 } }),
+    node('body-a', 'extensionNode', { x: 20, y: 40, data: { extensionId: 'pack/a' } }),
+    node('gap', 'extensionNode', { x: 20, y: 600, data: { extensionId: 'pack/gap' } }),
+    node('body-b', 'extensionNode', { x: 300, y: 200, data: { extensionId: 'pack/b' } }),
+  ],
+  edges: [edge('load', 'body-a'), edge('body-a', 'gap'), edge('gap', 'body-b')],
+})
+const extensions = [extension('pack/a', 'A'), extension('pack/gap', 'Gap'), extension('pack/b', 'B')]
+
+const untilPaused = async () => {
+  for (let i = 0; i < 200; i++) {
+    if (useWorkflowRunStore.getState().runState.status === 'paused') return
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  assert.fail(`run never paused (status: ${useWorkflowRunStore.getState().runState.status})`)
+}
+
+test('a While replay re-runs its body nodes and skips a non-body node that sorts between them', async () => {
+  const calls = []
+  globalThis.window = {
+    electron: {
+      settings: { get: async () => ({ workspaceDir: '/workspace' }) },
+      fs: {
+        deleteDirectory: async () => ({ success: true }),
+        listFiles: async () => [],
+        readFileBase64: async () => { throw new Error('this run must not read files') },
+      },
+      extensions: {
+        runProcess: async (_extId, input) => {
+          calls.push(input.nodeId)
+          return { success: true, result: { filePath: input.filePath } }
+        },
+      },
+    },
+  }
+
+  const running = useWorkflowRunStore.getState().run(whileWorkflow(), extensions)
+  await untilPaused()
+
+  // Two passes so far: the whole pre-phase once, then only the body.
+  assert.deepEqual(calls, ['a', 'gap', 'b', 'a', 'b'])
+  assert.equal(useWorkflowRunStore.getState().activeNodeId, 'while-1')
+  assert.match(useWorkflowRunStore.getState().runState.blockStep, /Loop finished/)
+
+  useWorkflowRunStore.getState().continueWhile()
+  await running
+
+  assert.deepEqual(calls, ['a', 'gap', 'b', 'a', 'b'], 'Continue must not replay the body')
+  assert.equal(useWorkflowRunStore.getState().runState.status, 'done')
+
+  const record = useWorkflowRunStore.getState().liveRecord
+  assert.equal(record.status, 'done')
+  assert.deepEqual(record.steps.map((step) => step.name), ['A', 'Gap', 'B', 'A', 'B'])
+  assert.ok(record.steps.every((step) => step.status === 'done'))
+})
