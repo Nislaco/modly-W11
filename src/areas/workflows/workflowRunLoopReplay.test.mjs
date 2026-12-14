@@ -102,7 +102,7 @@ const untilPaused = async (ready = () => true) => {
  * Stub the app services. Every extension execution appends its node id to `calls`
  * and its resolved input to `inputs`; `files` is what a For Each folder lists.
  */
-const installAppStubs = (calls, { files = [], inputs = [] } = {}) => {
+const installAppStubs = (calls, { files = [], inputs = [], onRun } = {}) => {
   globalThis.window = {
     electron: {
       settings: { get: async () => ({ workspaceDir: '/workspace' }) },
@@ -115,6 +115,7 @@ const installAppStubs = (calls, { files = [], inputs = [] } = {}) => {
         runProcess: async (_extId, input) => {
           calls.push(input.nodeId)
           inputs.push({ node: input.nodeId, filePath: input.filePath })
+          onRun?.(input.nodeId, calls)
           return { success: true, result: { filePath: input.filePath } }
         },
       },
@@ -200,6 +201,82 @@ test('a Wait inside a While body stops the run at the Wait and the replay still 
   const record = useWorkflowRunStore.getState().liveRecord
   assert.equal(record.status, 'done')
   assert.deepEqual(record.steps.map((step) => step.name), ['A', 'Gap', 'B', 'A', 'B', 'C'])
+  assert.ok(record.steps.every((step) => step.status === 'done'))
+})
+
+test('pausing a For Each loop stops it between files and Continue moves to the next file', async () => {
+  const calls = []
+  const inputs = []
+  // Ask for the pause while the first pass runs, so the boundary is the one after it.
+  installAppStubs(calls, {
+    files: ['a.glb', 'b.glb'], inputs,
+    onRun: (nodeId, done) => {
+      if (nodeId === 'b' && done.length === 3) useWorkflowRunStore.getState().pauseWhile()
+    },
+  })
+
+  const running = useWorkflowRunStore.getState().run(forEachWorkflow(), forEachExtensions)
+  await untilPaused(() => calls.length === 3)
+
+  // Stopped after the first file: nothing from the second pass has run.
+  assert.deepEqual(calls, ['a', 'gap', 'b'])
+  assert.equal(useWorkflowRunStore.getState().activeNodeId, 'each-1')
+  assert.deepEqual(useWorkflowRunStore.getState().pausedGroup, ['each-1'])
+  assert.match(useWorkflowRunStore.getState().runState.blockStep, /Paused/)
+  assert.deepEqual(useWorkflowRunStore.getState().whileProgress['each-1'], { current: 1, total: 2 })
+
+  // Continue advances to the next file and replays the body (plus body-b's own
+  // input chain) but not `gap`, which is outside the loop.
+  useWorkflowRunStore.getState().continueWhile()
+  await running
+
+  assert.deepEqual(calls, ['a', 'gap', 'b', 'a', 'b'])
+  assert.deepEqual(
+    inputs.filter((call) => call.node === 'a').map((call) => call.filePath),
+    ['/workspace/in/a.glb', '/workspace/in/b.glb'],
+  )
+  assert.equal(useWorkflowRunStore.getState().runState.status, 'done')
+  const record = useWorkflowRunStore.getState().liveRecord
+  assert.equal(record.status, 'done')
+  assert.deepEqual(
+    record.steps.map((step) => step.name),
+    ['forEachNode', 'A', 'Gap', 'B', 'forEachNode', 'A', 'B'],
+  )
+  assert.ok(record.steps.every((step) => step.status === 'done'))
+})
+
+test('retrying a paused For Each replays the same file instead of moving on', async () => {
+  const calls = []
+  const inputs = []
+  installAppStubs(calls, {
+    files: ['a.glb', 'b.glb'], inputs,
+    onRun: (nodeId, done) => {
+      if (nodeId === 'b' && done.length === 3) useWorkflowRunStore.getState().pauseWhile()
+    },
+  })
+
+  const running = useWorkflowRunStore.getState().run(forEachWorkflow(), forEachExtensions)
+  await untilPaused(() => calls.length === 3)
+  assert.deepEqual(calls, ['a', 'gap', 'b'])
+  assert.deepEqual(useWorkflowRunStore.getState().whileProgress['each-1'], { current: 1, total: 2 })
+
+  // Retry replays the body for a.glb again; only after that does the loop move on
+  // to b.glb, and `gap` stays outside both replays.
+  useWorkflowRunStore.getState().retryWhile()
+  await running
+
+  assert.deepEqual(calls, ['a', 'gap', 'b', 'a', 'b', 'a', 'b'])
+  assert.deepEqual(
+    inputs.filter((call) => call.node === 'a').map((call) => call.filePath),
+    ['/workspace/in/a.glb', '/workspace/in/a.glb', '/workspace/in/b.glb'],
+  )
+  assert.equal(useWorkflowRunStore.getState().runState.status, 'done')
+  const record = useWorkflowRunStore.getState().liveRecord
+  assert.equal(record.status, 'done')
+  assert.deepEqual(
+    record.steps.map((step) => step.name),
+    ['forEachNode', 'A', 'Gap', 'B', 'forEachNode', 'A', 'B', 'forEachNode', 'A', 'B'],
+  )
   assert.ok(record.steps.every((step) => step.status === 'done'))
 })
 
