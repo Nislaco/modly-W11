@@ -45,6 +45,7 @@ const node = (id, type, { x = 0, y = 0, width = 200, height = 100, data = {} } =
   data: { enabled: true, params: {}, ...data },
 })
 const edge = (source, target) => ({ id: `${source}->${target}`, source, target })
+const slotEdge = (source, target, slot) => ({ ...edge(source, target), targetHandle: `input-${slot}` })
 const extension = (id, name) => ({ id, name, type: 'process', input: 'mesh', output: 'mesh', params: [] })
 
 // The While frame spans (0,0)-(600,400). Its body is body-a and body-b; `gap`
@@ -97,19 +98,23 @@ const untilPaused = async (ready = () => true) => {
   assert.fail(`run never paused (status: ${useWorkflowRunStore.getState().runState.status})`)
 }
 
-/** Stub the app services; every extension execution is appended to `calls`. */
-const installAppStubs = (calls) => {
+/**
+ * Stub the app services. Every extension execution appends its node id to `calls`
+ * and its resolved input to `inputs`; `files` is what a For Each folder lists.
+ */
+const installAppStubs = (calls, { files = [], inputs = [] } = {}) => {
   globalThis.window = {
     electron: {
       settings: { get: async () => ({ workspaceDir: '/workspace' }) },
       fs: {
         deleteDirectory: async () => ({ success: true }),
-        listFiles: async () => [],
+        listFiles: async () => files,
         readFileBase64: async () => { throw new Error('this run must not read files') },
       },
       extensions: {
         runProcess: async (_extId, input) => {
           calls.push(input.nodeId)
+          inputs.push({ node: input.nodeId, filePath: input.filePath })
           return { success: true, result: { filePath: input.filePath } }
         },
       },
@@ -195,5 +200,53 @@ test('a Wait inside a While body stops the run at the Wait and the replay still 
   const record = useWorkflowRunStore.getState().liveRecord
   assert.equal(record.status, 'done')
   assert.deepEqual(record.steps.map((step) => step.name), ['A', 'Gap', 'B', 'A', 'B', 'C'])
+  assert.ok(record.steps.every((step) => step.status === 'done'))
+})
+
+// For Each body = what the iterator reaches: `body-a` and `body-b`. `gap` has its
+// own source and merges into body-b, so it sorts between them in execution order
+// without being reachable from the iterator.
+const forEachWorkflow = () => ({
+  id: 'wf-foreach', name: 'For Each Replay', description: '', createdAt: '', updatedAt: '',
+  nodes: [
+    node('each-1', 'forEachNode', { x: -400, y: 0, data: { params: { dir: '/workspace/in', mode: 'mesh' } } }),
+    node('body-a', 'extensionNode', { x: 0, y: 0, data: { extensionId: 'pack/a' } }),
+    node('load', 'meshNode', { x: 0, y: 300, data: { params: { source: 'file', filePath: '/workspace/in/gap.glb' } } }),
+    node('gap', 'extensionNode', { x: 300, y: 300, data: { extensionId: 'pack/gap' } }),
+    node('body-b', 'extensionNode', { x: 600, y: 0, data: { extensionId: 'pack/b' } }),
+  ],
+  edges: [
+    slotEdge('each-1', 'body-a', 0), slotEdge('body-a', 'body-b', 0),
+    slotEdge('load', 'gap', 0), slotEdge('gap', 'body-b', 1),
+  ],
+})
+// body-b takes two mesh slots (and no single `input`) so its edges pin the
+// execution order without changing how the other nodes resolve their input.
+const forEachExtensions = [
+  extension('pack/a', 'A'), extension('pack/gap', 'Gap'),
+  { id: 'pack/b', name: 'B', type: 'process', inputs: ['mesh', 'mesh'], output: 'mesh', params: [] },
+]
+
+test('a For Each replay runs its body once per file and skips the non-body node between them', async () => {
+  const calls = []
+  const inputs = []
+  installAppStubs(calls, { files: ['a.glb', 'b.glb'], inputs })
+
+  await useWorkflowRunStore.getState().run(forEachWorkflow(), forEachExtensions)
+
+  // body-a and body-b once per file; `gap` only in the first pass.
+  assert.deepEqual(calls, ['a', 'gap', 'b', 'a', 'b'])
+  assert.deepEqual(
+    inputs.filter((call) => call.node === 'a').map((call) => call.filePath),
+    ['/workspace/in/a.glb', '/workspace/in/b.glb'],
+  )
+  assert.equal(useWorkflowRunStore.getState().runState.status, 'done')
+
+  const record = useWorkflowRunStore.getState().liveRecord
+  assert.equal(record.status, 'done')
+  assert.deepEqual(
+    record.steps.map((step) => step.name),
+    ['forEachNode', 'A', 'Gap', 'B', 'forEachNode', 'A', 'B'],
+  )
   assert.ok(record.steps.every((step) => step.status === 'done'))
 })
