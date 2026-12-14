@@ -77,9 +77,12 @@ npm run dev
 
 ```bash
 npm test
-./node_modules/.bin/tsc --noEmit -p tsconfig.node.json
 npm run build
 ```
+
+`npm test` runs the two TypeScript checks first (`tsconfig.node.json` for the
+Electron main and preload code, `tsconfig.web.json` for the renderer), then the
+Python and node tests.
 
 ## Platform notes
 

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { buildRunErrorNotification } from './notification.ts'
+import { buildRunErrorNotification } from './notification'
 
 test('a cancelled run never notifies', () => {
   assert.equal(

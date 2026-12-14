@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { SculptMesh } from './SculptMesh.ts'
-import type { BrushKind, BrushSettings, DirtyRegion, SymmetryAxis, Vec3 } from './types.ts'
-import { grid, gridMirror, seamSphere, splitCube, unindex } from './testMeshes.ts'
+import { SculptMesh } from './SculptMesh'
+import type { BrushKind, BrushSettings, DirtyRegion, SymmetryAxis, Vec3 } from './types'
+import { grid, gridMirror, seamSphere, splitCube, unindex } from './testMeshes'
 
 function brush(kind: BrushKind, radius: number, extra: Partial<BrushSettings> = {}): BrushSettings {
   return { kind, radius, strength: 1, invert: false, symmetry: [], ...extra }

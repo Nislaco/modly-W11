@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { clampToolLimit, createSseParser, readAgentEvents, TOOL_LIMITS, toolStopTitle } from './agentStream.ts'
+import { clampToolLimit, createSseParser, readAgentEvents, TOOL_LIMITS, toolStopTitle } from './agentStream'
 
 const line = (event: object): string => `data: ${JSON.stringify(event)}\n\n`
 

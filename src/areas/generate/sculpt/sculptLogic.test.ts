@@ -23,7 +23,7 @@ import {
   undoStroke,
   worldRadius,
   type KeyLike,
-} from './sculptLogic.ts'
+} from './sculptLogic'
 
 // ─── Availability ────────────────────────────────────────────────────────────
 

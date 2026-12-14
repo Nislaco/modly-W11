@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { adviceText, ollamaAdvice, ollamaHealthUrl, parseOllamaHealth } from './ollamaHealth.ts'
+import { adviceText, ollamaAdvice, ollamaHealthUrl, parseOllamaHealth } from './ollamaHealth'
 
 const base = { base_url: 'http://localhost:11434', model: 'qwen2.5:3b' }
 

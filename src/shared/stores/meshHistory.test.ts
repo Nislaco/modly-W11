@@ -11,7 +11,7 @@ import {
   stepBack,
   stepForward,
   undoDepth,
-} from './meshHistory.ts'
+} from './meshHistory'
 
 test('3 edits then 3 undos return the mesh to its initial state', () => {
   let h = createMeshHistory('/workspace/a.glb')
@@ -88,7 +88,7 @@ test('the limit is applicable per call', () => {
 
 // ── Store wiring ─────────────────────────────────────────────────────────────
 
-const { useAppStore } = await import('./appStore.ts')
+const { useAppStore } = await import('./appStore')
 
 function loadModel(id: string, url: string): void {
   useAppStore.getState().setCurrentJob({

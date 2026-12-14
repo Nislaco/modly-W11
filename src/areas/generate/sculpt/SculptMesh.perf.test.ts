@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { DAB_SPACING, SculptMesh } from './SculptMesh.ts'
-import type { BrushKind, BrushSettings, Vec3 } from './types.ts'
-import { seamSphere } from './testMeshes.ts'
+import { DAB_SPACING, SculptMesh } from './SculptMesh'
+import type { BrushKind, BrushSettings, Vec3 } from './types'
+import { seamSphere } from './testMeshes'
 
 // Targets: constructor < 1.5 s, one dab over ~2k vertices < 4 ms, a grab
 // strokeTo over ~10k vertices < 8 ms. Asserted with a 3× margin so slow CI

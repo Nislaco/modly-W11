@@ -15,7 +15,7 @@ import {
   summarizeDetails,
   toSliderPosition,
   type MeshOpDescriptor,
-} from './meshEditPanel.ts'
+} from './meshEditPanel'
 
 function op(id: string, category: string, extra: Partial<MeshOpDescriptor> = {}): MeshOpDescriptor {
   return { id, label: id, params_schema: [], destructive: false, undoable: true, category, ...extra }

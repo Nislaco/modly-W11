@@ -7,7 +7,7 @@ import {
   entriesNeedingThumbnails,
   meshUrlForWorkspacePath,
   workspacePathFromMeshUrl,
-} from './assetThumbnailQueue.ts'
+} from './assetThumbnailQueue'
 
 const IMAGE = new Uint8Array([1, 2, 3])
 
