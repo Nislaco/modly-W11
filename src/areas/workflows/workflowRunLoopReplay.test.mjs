@@ -280,6 +280,67 @@ test('retrying a paused For Each replays the same file instead of moving on', as
   assert.ok(record.steps.every((step) => step.status === 'done'))
 })
 
+// Two iterators whose bodies merge into `body-c`, so both loops end at the same
+// index: `each-1 -> body-a` and `each-2 -> body-b`, and both feed `body-c` together
+// with the non-loop `gap` chain. Their combined body replays in lockstep.
+const lockstepWorkflow = () => ({
+  id: 'wf-lockstep', name: 'For Each Lockstep', description: '', createdAt: '', updatedAt: '',
+  nodes: [
+    node('each-1', 'forEachNode', { x: -400, y: 0, data: { params: { dir: '/workspace/in', mode: 'mesh' } } }),
+    node('each-2', 'forEachNode', { x: -400, y: 300, data: { params: { dir: '/workspace/mesh', mode: 'mesh' } } }),
+    node('load', 'meshNode', { x: -400, y: 600, data: { params: { source: 'file', filePath: '/workspace/in/gap.glb' } } }),
+    node('body-a', 'extensionNode', { x: 0, y: 0, data: { extensionId: 'pack/a' } }),
+    node('body-b', 'extensionNode', { x: 0, y: 300, data: { extensionId: 'pack/b' } }),
+    node('gap', 'extensionNode', { x: 0, y: 600, data: { extensionId: 'pack/gap' } }),
+    node('body-c', 'extensionNode', { x: 300, y: 300, data: { extensionId: 'pack/c' } }),
+  ],
+  edges: [
+    slotEdge('each-1', 'body-a', 0), slotEdge('each-2', 'body-b', 0), slotEdge('load', 'gap', 0),
+    slotEdge('body-a', 'body-c', 0), slotEdge('body-b', 'body-c', 1), slotEdge('gap', 'body-c', 2),
+  ],
+})
+
+test('two For Each loops on one boundary pause together and replay their combined body', async () => {
+  const calls = []
+  const inputs = []
+  installAppStubs(calls, {
+    files: ['x.glb', 'y.glb'], inputs,
+    onRun: (nodeId, done) => {
+      if (nodeId === 'b' && done.length === 2) useWorkflowRunStore.getState().pauseWhile()
+    },
+  })
+
+  const running = useWorkflowRunStore.getState().run(lockstepWorkflow(), extensions)
+  await untilPaused(() => calls.length === 4)
+
+  // The whole combined body ran once, including the shared `body-c`.
+  assert.deepEqual(calls, ['a', 'b', 'gap', 'c'])
+  assert.equal(useWorkflowRunStore.getState().activeNodeId, 'each-1')
+  assert.deepEqual(useWorkflowRunStore.getState().pausedGroup, ['each-1', 'each-2'])
+  assert.match(useWorkflowRunStore.getState().runState.blockStep, /Paused/)
+  assert.deepEqual(useWorkflowRunStore.getState().whileProgress['each-1'], { current: 1, total: 2 })
+  assert.deepEqual(useWorkflowRunStore.getState().whileProgress['each-2'], { current: 1, total: 2 })
+
+  // Continue advances both files together and replays the union of the bodies, but
+  // not `gap`, which neither iterator reaches.
+  useWorkflowRunStore.getState().continueWhile()
+  await running
+
+  assert.deepEqual(calls, ['a', 'b', 'gap', 'c', 'a', 'b', 'c'])
+  const fileFor = (nodeId) => inputs.filter((call) => call.node === nodeId).map((call) => call.filePath)
+  assert.deepEqual(fileFor('a'), ['/workspace/in/x.glb', '/workspace/in/y.glb'])
+  assert.deepEqual(fileFor('b'), ['/workspace/mesh/x.glb', '/workspace/mesh/y.glb'])
+  assert.equal(useWorkflowRunStore.getState().runState.status, 'done')
+
+  const record = useWorkflowRunStore.getState().liveRecord
+  assert.equal(record.status, 'done')
+  assert.deepEqual(
+    record.steps.map((step) => step.name),
+    ['forEachNode', 'A', 'forEachNode', 'B', 'Gap', 'C', 'forEachNode', 'A', 'forEachNode', 'B', 'C'],
+  )
+  assert.ok(record.steps.every((step) => step.status === 'done'))
+})
+
 // For Each body = what the iterator reaches: `body-a` and `body-b`. `gap` has its
 // own source and merges into body-b, so it sorts between them in execution order
 // without being reachable from the iterator.
