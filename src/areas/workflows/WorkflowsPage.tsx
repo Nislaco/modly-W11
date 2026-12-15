@@ -22,6 +22,7 @@ import { buildAllWorkflowExtensions } from './mockExtensions'
 import type { WorkflowExtension } from './mockExtensions'
 import { useWorkflowRunStore } from './workflowRunStore'
 import { validateWorkflowPreflight } from './preflight'
+import RunNotice from './RunNotice'
 import ExtensionNode    from './nodes/ExtensionNode'
 import ImageNode        from './nodes/ImageNode'
 import TextNode         from './nodes/TextNode'
@@ -1310,6 +1311,8 @@ function WorkflowCanvasInner({
           </button>
         </div>
       </div>
+
+      <RunNotice status={runState.status} warnings={runState.warnings} error={runState.error} />
 
       {helpOpen && <HelpModal onClose={() => setHelpOpen(false)} />}
 

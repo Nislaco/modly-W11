@@ -14,8 +14,9 @@ import {
   endRecordStep, finishWorkflowRunRecord, isTerminalRunStatus, newWorkflowRunRecord,
   reopenWorkflowRunRecord, runOutputPath, startRecordStep, toLiveWorkflowRun, workflowRunInputs,
 } from './workflowRunRecord'
+import { collectPreflightWarnings, preflightWarningsForStep } from './runNoticeText'
 import type { LiveWorkflowRun, WorkflowRunRecord } from './workflowRunRecord'
-import type { RunStatus } from '@shared/types/runs'
+import type { RunStatus, RunStep } from '@shared/types/runs'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -28,12 +29,14 @@ export interface WorkflowRunState {
   outputUrl?:    string
   outputPath?:   string
   error?:        string
+  /** Preflight warnings reported by a generation step during this run. */
+  warnings:      string[]
 }
 
 export type WaitState = 'blocked' | 'pending' | 'running' | 'done' | 'error'
 
 const IDLE: WorkflowRunState = {
-  status: 'idle', blockIndex: 0, blockTotal: 0, blockProgress: 0, blockStep: '',
+  status: 'idle', blockIndex: 0, blockTotal: 0, blockProgress: 0, blockStep: '', warnings: [],
 }
 
 // ─── Module-level run context (survives between run() and continueRun(id)) ───
@@ -496,9 +499,25 @@ async function executeExtensionNode(
       }
       await new Promise((r) => setTimeout(r, 1200))
 
+      const jobId = _activeJobId.current
       const { data: st } = await client.get<{
         status: string; progress?: number; step?: string; output_url?: string; error?: string
-      }>(`/generate/status/${_activeJobId.current}`)
+      }>(`/generate/status/${jobId}`)
+
+      // A later progress label can replace the current step, so read the
+      // generation's recorded steps too. They keep every warning it reported.
+      let recordedSteps: RunStep[] | undefined
+      try {
+        const { data: record } = await client.get<{ steps?: RunStep[] }>(`/workflow-runs/${jobId}`)
+        recordedSteps = record.steps
+      } catch {
+        // Best effort: the current status step still catches a fresh warning.
+      }
+      const freshWarnings = preflightWarningsForStep(recordedSteps, st.step)
+      setRunState((s) => {
+        const warnings = freshWarnings.reduce(collectPreflightWarnings, s.warnings)
+        return warnings.length === s.warnings.length ? s : { ...s, warnings }
+      })
 
       if (st.status === 'done' && st.output_url) {
         const rel = st.output_url.replace(/^\/workspace\//, '')
@@ -695,6 +714,7 @@ export const useWorkflowRunStore = create<WorkflowRunStore>((set, get) => {
         blockStep:     'Done',
         outputUrl,
         outputPath,
+        warnings:      [],
       },
     }))
     useAppStore.getState().updateCurrentJob({ status: 'done', progress: 100, outputUrl })
@@ -841,7 +861,7 @@ export const useWorkflowRunStore = create<WorkflowRunStore>((set, get) => {
         pausedGroup:      [],
         runState: {
           status: 'running', blockIndex: 0, blockTotal: totalSteps,
-          blockProgress: 0, blockStep: 'Starting…',
+          blockProgress: 0, blockStep: 'Starting…', warnings: [],
         },
       })
 
